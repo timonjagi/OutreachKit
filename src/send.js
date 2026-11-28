@@ -154,7 +154,58 @@ async function sendToInstagram(page, lead, msgs) {
   return msgs;
 }
 
+// A numeric username is a Facebook profile id (from facebook-group-scraper). Open that
+// person's chat directly instead of searching by name, which can match someone else.
+async function openFacebookThread(page, lead) {
+  await page.goto('about:blank', { waitUntil: 'domcontentloaded', timeout: 30000 }).catch(() => {});
+  await page.goto(`https://www.facebook.com/messages/t/${lead.username}`, {
+    waitUntil: 'domcontentloaded',
+    timeout: 60000
+  });
+  if (page.url().includes('login') || page.url().includes('checkpoint')) {
+    throw new Error('SESSION_EXPIRED');
+  }
+  await page.waitForTimeout(4000);
+  // Facebook drops the id from the URL, or shows no message box, when the chat can't open.
+  if (!page.url().includes(`/messages/t/${lead.username}`)) {
+    warn(`Could not open a chat with profile ${lead.username} — skipping.`);
+    return null;
+  }
+  // A new chat first shows an end-to-end encryption notice with a Continue button.
+  const notice = page.getByRole('button', { name: 'Continue', exact: true });
+  if ((await notice.count()) > 0) {
+    await notice
+      .first()
+      .click()
+      .catch(() => {});
+    await page.waitForTimeout(2000);
+  }
+  // The message box is labelled "Write to <name>" in a new chat and "Message" in an
+  // existing one. The "To:" field is a separate combobox and must never be typed into.
+  const box = page.locator(FB_MESSAGE_BOX).last();
+  try {
+    await box.waitFor({ timeout: 15000 });
+  } catch {
+    warn(`No message box for profile ${lead.username} (messaging may be off) — skipping.`);
+    return null;
+  }
+  // The scraper stores the poster's name in the comment column; check it is them.
+  const label = (await box.getAttribute('aria-label')) || '';
+  const name = String(lead.comment || '').trim();
+  if (name && label.startsWith('Write to') && !label.includes(name)) {
+    warn(`Chat for profile ${lead.username} is "${label}", expected ${name} — skipping.`);
+    return null;
+  }
+  return box;
+}
+
 async function sendToFacebook(page, lead, msgs) {
+  if (/^\d+$/.test(String(lead.username || ''))) {
+    const box = await openFacebookThread(page, lead);
+    if (!box) return 'not-found';
+    return typeFacebookMessages(page, lead, msgs, box);
+  }
+
   // Navigate to Facebook Messenger
   await page.goto('about:blank', { waitUntil: 'domcontentloaded', timeout: 30000 }).catch(() => {});
   await page.goto('https://www.facebook.com/messages/t/', {
@@ -188,9 +239,19 @@ async function sendToFacebook(page, lead, msgs) {
     return 'not-found';
   }
 
-  // Send messages
+  return typeFacebookMessages(page, lead, msgs);
+}
+
+const FB_MESSAGE_BOX =
+  '[role="textbox"][contenteditable="true"][aria-label^="Write to"], [role="textbox"][contenteditable="true"][aria-label="Message"]';
+
+// `box` is given when the chat was opened by profile id; it is found again before each
+// message with the same strict selector, since the chat re-renders after the first send.
+async function typeFacebookMessages(page, lead, msgs, box) {
   for (const msg of msgs) {
-    const msgBox = page.locator('[role="textbox"], [contenteditable="true"]').last();
+    const msgBox = box
+      ? page.locator(FB_MESSAGE_BOX).last()
+      : page.locator('[role="textbox"], [contenteditable="true"]').last();
     try {
       await msgBox.waitFor({ timeout: 10000 });
       await msgBox.fill(msg);

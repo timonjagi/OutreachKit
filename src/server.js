@@ -613,7 +613,7 @@ app.use((req, res) => {
 });
 
 // ─── Start server ───
-const server = app.listen(PORT, () => {
+const server = app.listen(PORT, '127.0.0.1', () => {
   console.log(`OutreachKit GUI → http://localhost:${PORT}`);
   if (!process.env.OUTREACHKIT_NO_OPEN) {
     try {
