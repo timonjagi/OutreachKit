@@ -15,6 +15,11 @@ const WIN_CANDIDATES = [
   { path: 'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe', channel: 'msedge' }
 ];
 
+const MAC_APPS = [
+  ['/Applications/Google Chrome.app', 'chrome'],
+  ['/Applications/Microsoft Edge.app', 'msedge']
+];
+
 const LINUX_BINS = [
   ['google-chrome-stable', 'chrome'],
   ['google-chrome', 'chrome'],
@@ -41,6 +46,10 @@ function findChannel() {
     const hit = WIN_CANDIDATES.find((c) => fs.existsSync(c.path));
     return hit ? hit.channel : null;
   }
+  if (process.platform === 'darwin') {
+    const app = MAC_APPS.find(([path]) => fs.existsSync(path));
+    if (app) return app[1];
+  }
   if (process.platform === 'linux' || process.platform === 'darwin') {
     for (const [bin, channel] of LINUX_BINS) {
       if (whichBin(bin)) return channel;
@@ -54,7 +63,8 @@ function launch(headless) {
   const channel = findChannel();
   return chromium.launchPersistentContext(PROFILE, {
     headless: !!headless,
-    channel,
+    // No channel means Playwright's bundled Chromium; Playwright rejects channel: null.
+    ...(channel ? { channel } : {}),
     viewport: null,
     args: [
       '--disable-blink-features=AutomationControlled',

@@ -31,8 +31,34 @@ function parseArgs() {
   return { campaignId, dry };
 }
 
+const TITLES = new Set(['dr', 'mr', 'mrs', 'ms', 'miss', 'prof', 'eng', 'rev', 'sir']);
+// Names that are a kennel or a shop rather than a person: "Hi Dragon" for "Dragon
+// Boerboel" reads worse than "Hi there".
+const BUSINESS =
+  /kennel|boerboel|\bk-?9|\bpets?\b|petfood|petbreed|dog|pupp|\bpups?\b|paws?\b|breed|shepherd|\bgsd\b|rottweil|husk|\bfarms?\b|\bltd\b|limited|company|enterprise|academy|services|\bkenya\b|\bke\b|254|\bvom\b/i;
+
+// The first word of a person's name, for "Hi {first_name}": emoji and symbols dropped,
+// styled Unicode letters normalised, titles skipped, ALL CAPS tidied. "there" for a
+// business name or when nothing usable is left, so a greeting still reads naturally.
+function firstName(name) {
+  const clean = String(name || '').normalize('NFKC')
+  if (BUSINESS.test(clean)) return 'there';
+  const words = clean
+    .split(/[\s_|,.\/&+()[\]-]+/)
+    .map((w) => w.replace(/[^\p{L}']/gu, '').replace(/^'+|'+$/g, ''))
+    .filter((w) => w.length > 2 && !TITLES.has(w.toLowerCase()));
+  const word = words[0];
+  if (!word) return 'there';
+  const mixed = word !== word.toUpperCase() && word !== word.toLowerCase();
+  return mixed ? word : word[0].toUpperCase() + word.slice(1).toLowerCase();
+}
+
 function fillTemplate(tpl, lead) {
-  return tpl
+  // Older campaigns stored variants as { id, content } objects.
+  if (tpl && typeof tpl === 'object') tpl = tpl.content || '';
+  return String(tpl || '')
+    .split('{first_name}')
+    .join(firstName(lead.comment))
     .split('{username}')
     .join(lead.username || '')
     .split('{comment}')
@@ -270,7 +296,12 @@ async function typeFacebookMessages(page, lead, msgs, box) {
 (async () => {
   const { campaignId, dry } = parseArgs();
   const campaign = campaignId ? loadCampaign(campaignId) : null;
-  const cfg = loadConfig();
+  const globalCfg = loadConfig();
+  // A campaign's own schedule applies when it has one switched on.
+  const cfg =
+    campaign && campaign.schedule && campaign.schedule.enabled
+      ? { ...globalCfg, schedule: campaign.schedule }
+      : globalCfg;
   const platform = campaign ? campaign.platform || 'instagram' : 'instagram';
 
   // Validate message config
@@ -399,8 +430,9 @@ async function typeFacebookMessages(page, lead, msgs, box) {
         }
         consecutive++;
         warn(`Failed for @${lead.username}: ${e.message.split('\n')[0]}`);
-        const maxFailures = cfg.pauseOnConsecutiveFailures || 5;
-        const pauseMinutes = cfg.pauseMinutes || 30;
+        const maxFailures =
+          (campaign && campaign.pauseOnConsecutiveFailures) || cfg.pauseOnConsecutiveFailures || 5;
+        const pauseMinutes = (campaign && campaign.pauseMinutes) || cfg.pauseMinutes || 30;
         if (consecutive >= maxFailures) {
           err(
             `Pausing ${pauseMinutes} min — possible action block. Check ${platform === 'facebook' ? 'facebook.com' : 'instagram.com/accounts/status'}.`
@@ -414,11 +446,14 @@ async function typeFacebookMessages(page, lead, msgs, box) {
       if (sentCount > 0 && sentCount % 5 === 0) info(`Progress this run: ${sentCount} sent…`);
       if (fs.existsSync(STOP)) continue;
       const minDelay = campaign
-        ? campaign.minDelay || cfg.delayMinSec || 30
+        ? campaign.delayMinSec || campaign.minDelay || cfg.delayMinSec || 30
         : cfg.delayMinSec || 30;
-      const maxDelay = campaign
-        ? campaign.maxDelay || cfg.delayMaxSec || 90
-        : cfg.delayMaxSec || 90;
+      const maxDelay = Math.max(
+        minDelay,
+        campaign
+          ? campaign.delayMaxSec || campaign.maxDelay || cfg.delayMaxSec || 90
+          : cfg.delayMaxSec || 90
+      );
       const delay = minDelay + Math.random() * (maxDelay - minDelay);
       info(`Next lead in ~${Math.round(delay)}s…`);
       await stopSleep(Math.round(delay * 1000), STOP);

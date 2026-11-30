@@ -1,3 +1,8 @@
+/* The hidden attribute must win over component display rules (e.g. .btn's flex). */
+[hidden] {
+  display: none !important;
+}
+
 :root {
   --bg: #ffffff;
   --bg-alt: #fafafa;
@@ -874,7 +879,7 @@ body {
 
 .campaign-card-status.completed {
   color: var(--info);
-  background: #dbeease;
+  background: #dbeafe;
 }
 
 .campaign-card-stats {

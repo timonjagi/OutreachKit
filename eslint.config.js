@@ -51,7 +51,13 @@ module.exports = defineConfig([
         alert: 'readonly',
         confirm: 'readonly',
         navigator: 'readonly',
-        FormData: 'readonly'
+        FormData: 'readonly',
+        URL: 'readonly',
+        URLSearchParams: 'readonly',
+        Blob: 'readonly',
+        setTimeout: 'readonly',
+        clearTimeout: 'readonly',
+        setInterval: 'readonly'
       }
     }
   },

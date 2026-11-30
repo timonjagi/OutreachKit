@@ -140,14 +140,14 @@
         <div class="pipeline-card card">
           <div class="card-header">
             <h2 class="card-title">Campaign Pipeline</h2>
-            <p class="card-desc">Follow these steps to launch your outreach campaign</p>
+            <p class="card-desc" id="pipelineDesc">Create a campaign to get started</p>
           </div>
           <div class="pipeline-steps">
             <div class="pipeline-step" id="stepConnect">
               <div class="step-number">1</div>
               <div class="step-content">
                 <h3>Connect Account</h3>
-                <p>Open a browser window and log into your business account. The session is saved locally.</p>
+                <p id="connectDesc">Open a browser window and log into your business account. The session is saved locally.</p>
               </div>
               <div class="step-action">
                 <span class="badge" id="bConnect">Pending</span>
@@ -158,12 +158,16 @@
             <div class="pipeline-step" id="stepScrape">
               <div class="step-number">2</div>
               <div class="step-content">
-                <h3>Scrape Commenters</h3>
-                <p>Pull all commenters from the post URL. Works for both Instagram and Facebook.</p>
+                <h3>Add Leads</h3>
+                <p>Pull the commenters from the post URL, or import a CSV with a username column (comment, commented_at and link are optional).</p>
               </div>
               <div class="step-action">
                 <span class="badge" id="bGather">Empty</span>
-                <button class="btn btn-ghost" id="btnScrape" disabled>Scrape</button>
+                <div class="step-actions">
+                  <button class="btn btn-ghost" id="btnScrape" disabled>Scrape</button>
+                  <button class="btn btn-ghost" id="btnImport" disabled>Import CSV</button>
+                  <input type="file" id="importFile" accept=".csv,text/csv" hidden>
+                </div>
               </div>
             </div>
             <div class="pipeline-connector"></div>
@@ -171,7 +175,7 @@
               <div class="step-number">3</div>
               <div class="step-content">
                 <h3>Detect Already Contacted</h3>
-                <p>Scan your inbox to find people you already messaged and flag replies.</p>
+                <p id="scanDesc">Scan your inbox to find people you already messaged and flag replies.</p>
               </div>
               <div class="step-action">
                 <span class="badge" id="bScan">Not scanned</span>
@@ -183,7 +187,7 @@
               <div class="step-number">4</div>
               <div class="step-content">
                 <h3>Launch Campaign</h3>
-                <p>Start sending DMs with natural pacing. Resumable anytime.</p>
+                <p id="launchDesc">Start sending DMs with natural pacing. Resumable anytime.</p>
               </div>
               <div class="step-action">
                 <span class="badge" id="bLaunch">Ready</span>
@@ -275,6 +279,7 @@
           <div class="card">
             <div class="card-header">
               <h2 class="card-title">General Settings</h2>
+              <p class="card-desc">Defaults for campaigns that don't set their own limits.</p>
             </div>
             <div class="form-group">
               <label class="form-label">Daily Cap</label>
@@ -357,6 +362,7 @@
               </button>
             </div>
             <span class="form-hint" id="backupMsg"></span>
+            <p class="form-hint">Backups are saved in data/backups. Export downloads every campaign with its leads as JSON.</p>
           </div>
         </div>
 
@@ -373,7 +379,7 @@
 <div class="modal-overlay" id="modalOverlay" hidden>
   <div class="modal" id="campaignModal">
     <div class="modal-header">
-      <h2>Create New Campaign</h2>
+      <h2 id="wizTitle">Create New Campaign</h2>
       <button class="modal-close" id="modalClose">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
       </button>
@@ -395,7 +401,7 @@
         <div class="form-group">
           <label class="form-label">Post/Ad URL</label>
           <input type="text" id="wizUrl" class="form-input" placeholder="https://www.instagram.com/reel/... or https://www.facebook.com/..." spellcheck="false">
-          <span class="form-hint" id="wizPlatformHint">Supports Instagram posts, reels, and Facebook posts</span>
+          <span class="form-hint" id="wizPlatformHint">Supports Instagram posts, reels, and Facebook posts. Importing leads from a CSV? Paste any link on the platform you'll message from.</span>
         </div>
         <div class="platform-detected" id="wizPlatformBadge" hidden>
           <span class="platform-icon" id="wizPlatformIcon"></span>
@@ -455,7 +461,7 @@
         </div>
 
         <div class="form-hint" style="margin-top: 12px;">
-          Placeholders: <code>{username}</code> <code>{comment}</code> <code>{link}</code> — replaced per lead.
+          Placeholders: <code>{first_name}</code> <code>{username}</code> <code>{comment}</code> <code>{link}</code> — replaced per lead. <code>{first_name}</code> is the first word of the name in <code>{comment}</code>, or “there” for a kennel or shop name.
           Keep the first message short; links hurt deliverability.
         </div>
       </div>
