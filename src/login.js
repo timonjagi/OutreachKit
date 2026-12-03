@@ -4,28 +4,43 @@ const fs = require('fs');
 const path = require('path');
 const { launch, DATA, info, ok, err } = require('./lib');
 
+// Login is detected from the session cookie each site sets once you are signed in.
+const SITES = {
+  instagram: { url: 'https://www.instagram.com/', cookie: 'sessionid', domain: 'instagram.com' },
+  facebook: { url: 'https://www.facebook.com/', cookie: 'c_user', domain: 'facebook.com' }
+};
+
+function parsePlatform() {
+  const args = process.argv.slice(2);
+  const idx = args.indexOf('--platform');
+  const p = idx !== -1 ? args[idx + 1] : 'instagram';
+  return SITES[p] ? p : 'instagram';
+}
+
 (async () => {
+  const platform = parsePlatform();
+  const site = SITES[platform];
   let detected = false;
   const ctx = await launch(false);
-  const page = await ctx.newPage();
+  const page = ctx.pages()[0] || (await ctx.newPage());
 
   try {
-    await page.goto('https://www.instagram.com/', {
-      waitUntil: 'domcontentloaded',
-      timeout: 60000
-    });
+    await page.goto(site.url, { waitUntil: 'domcontentloaded', timeout: 60000 });
   } catch {}
 
-  info('Browser opened. Log in to your business account, then close the window when done.');
+  info(`Browser opened on ${platform}. Log in to your account; the window closes by itself once you are in.`);
 
   const poll = setInterval(async () => {
-    if (detected || page.isClosed()) return;
+    if (detected) return;
     try {
-      const el = await page.$('a[href*="/direct/inbox"]');
-      if (el) {
+      const cookies = await ctx.cookies(site.url);
+      if (cookies.some((c) => c.name === site.cookie && c.domain.includes(site.domain))) {
         detected = true;
-        fs.writeFileSync(path.join(DATA, '.logged-in'), String(Date.now()));
-        ok('Login detected — session saved. You can close the window now.');
+        fs.writeFileSync(path.join(DATA, `.logged-in-${platform}`), String(Date.now()));
+        console.log('RESULT:' + JSON.stringify({ platform, loggedIn: true }));
+        ok('Login detected — session saved. Closing the browser…');
+        // Give the site a moment to finish writing its cookies, then finish the job.
+        setTimeout(() => ctx.close().catch(() => process.exit(0)), 3000);
       }
     } catch {}
   }, 2000);

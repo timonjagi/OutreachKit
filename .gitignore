@@ -46,3 +46,4 @@ screenshots/
 # Environment
 .env
 .env.local
+data/.logged-in-*

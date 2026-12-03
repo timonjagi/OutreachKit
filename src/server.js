@@ -20,6 +20,8 @@ const DATA = path.join(ROOT, 'data');
 const LOG = path.join(DATA, 'logs.txt');
 const STOP = path.join(DATA, 'stop.flag');
 const MARKER = path.join(DATA, '.logged-in');
+const PLATFORMS = ['instagram', 'facebook'];
+const marker = (platform) => path.join(DATA, `.logged-in-${platform}`);
 const BACKUPS = path.join(DATA, 'backups');
 const GUI = path.join(ROOT, 'gui');
 const EXIT_GRACE_MS = Number(process.env.EXIT_GRACE_MS || 180000);
@@ -138,8 +140,7 @@ function inferLevel(line) {
 }
 
 function campaignCsv(campaignId, file) {
-  const dir = path.join(DATA, 'campaigns', campaignId);
-  return csv.readCsv(path.join(dir, file));
+  return csv.readCsv(file, campaignId);
 }
 
 function campaignLeadRows(campaignId) {
@@ -195,6 +196,49 @@ function campaignStats(campaignId) {
   };
 }
 
+// Messages and limits a campaign can be given when it is created or edited.
+function campaignFields(body) {
+  const out = {};
+  const list = (v) =>
+    Array.isArray(v)
+      ? v
+          .map((m) => (m && typeof m === 'object' ? m.content : m))
+          .filter((m) => typeof m === 'string' && m.trim())
+          .map((m) => m.trim())
+      : null;
+  const t1 = list(body.text1);
+  if (t1 && t1.length) out.text1 = t1;
+  const t2 = list(body.text2);
+  if (t2) out.text2 = t2;
+  if (Array.isArray(body.followups)) {
+    out.followups = body.followups.map(list).filter((f) => f && f.length);
+  }
+  const num = (v, lo, hi) => {
+    const n = Number(v);
+    return Number.isFinite(n) ? Math.round(Math.min(hi, Math.max(lo, n))) : undefined;
+  };
+  const limits = {
+    dailyCap: num(body.dailyCap, 1, 100),
+    delayMinSec: num(body.delayMinSec, 2, 3600),
+    delayMaxSec: num(body.delayMaxSec, 2, 3600),
+    pauseOnConsecutiveFailures: num(body.pauseOnConsecutiveFailures, 1, 20),
+    pauseMinutes: num(body.pauseMinutes, 1, 600)
+  };
+  for (const [k, v] of Object.entries(limits)) if (v !== undefined) out[k] = v;
+  if (out.delayMinSec && out.delayMaxSec && out.delayMaxSec < out.delayMinSec) {
+    out.delayMaxSec = out.delayMinSec;
+  }
+  if (body.schedule && typeof body.schedule === 'object') {
+    const clock = (v, d) => (typeof v === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(v) ? v : d);
+    out.schedule = {
+      enabled: !!body.schedule.enabled,
+      start: clock(body.schedule.start, '09:00'),
+      end: clock(body.schedule.end, '23:00')
+    };
+  }
+  return out;
+}
+
 function globalStatus() {
   const cfg = config.loadConfig();
   const campaigns = campaign.listCampaigns();
@@ -213,11 +257,17 @@ function globalStatus() {
     if (c.status === 'paused') paused = true;
     if (c.status === 'completed') completed = true;
   }
-  let loggedIn = false;
-  try {
-    loggedIn = fs.existsSync(MARKER);
-  } catch {}
+  const loggedIn = {};
+  for (const p of PLATFORMS) {
+    try {
+      loggedIn[p] = fs.existsSync(marker(p));
+    } catch {
+      loggedIn[p] = false;
+    }
+  }
   return {
+    job: current ? { name: current.name, campaignId: current.campaignId || null } : null,
+    activeCampaign: cfg.activeCampaign || null,
     running,
     paused,
     completed,
@@ -242,22 +292,29 @@ function runJob(name, script, args, campaignId) {
   const child = spawn(process.execPath, [path.join(ROOT, 'src', script), ...scriptArgs], {
     cwd: ROOT
   });
-  current = { name, child, campaignId };
+  current = { name, script, child, campaignId };
   logLine('server', `[step] Job started — ${name}${campaignId ? ` (${campaignId})` : ''}`);
+  broadcast({ type: 'job', job: { name, campaignId: campaignId || null } });
   child.stdout.on('data', (d) => pump(name, d));
   child.stderr.on('data', (d) => pump(name, d));
   child.on('close', (code) => {
     logLine('server', `[info] Job finished — ${name} (exit ${code})`);
     if (current && current.name === name) current = null;
-    if (campaignId && code === 0) {
+    // A job that exits early (dry run, nothing to send, a crash) leaves the campaign in a
+    // working state; settle it so the GUI doesn't show it running forever.
+    if (campaignId) {
       try {
         const c = campaign.loadCampaign(campaignId);
         if (c && c.status === 'scraping') {
           c.status = 'idle';
           campaign.saveCampaign(c);
+        } else if (c && c.status === 'running') {
+          c.status = campaignStats(campaignId).remaining > 0 ? 'paused' : 'completed';
+          campaign.saveCampaign(c);
         }
       } catch {}
     }
+    broadcast({ type: 'job', job: null });
   });
   child.on('error', (e) => {
     logLine('server', `[err] Failed to start ${name}: ${e.message}`);
@@ -275,13 +332,14 @@ function pump(name, chunk) {
         try {
           const r = JSON.parse(l.slice('RESULT:'.length));
           lastProbe = { ...r, at: utils.nowIso() };
+          const file = PLATFORMS.includes(r.platform) ? marker(r.platform) : MARKER;
           if (r.loggedIn) {
             try {
-              fs.writeFileSync(MARKER, String(Date.now()));
+              fs.writeFileSync(file, String(Date.now()));
             } catch {}
           } else {
             try {
-              fs.rmSync(MARKER, { force: true });
+              fs.rmSync(file, { force: true });
             } catch {}
           }
           broadcast({ type: 'probe', probe: lastProbe });
@@ -341,6 +399,10 @@ function backupNow() {
   if (fs.existsSync(config.CONFIG_PATH)) {
     fs.copyFileSync(config.CONFIG_PATH, path.join(dir, 'config.json'));
   }
+  const campaigns = path.join(DATA, 'campaigns');
+  if (fs.existsSync(campaigns)) {
+    fs.cpSync(campaigns, path.join(dir, 'campaigns'), { recursive: true });
+  }
   return dir;
 }
 
@@ -370,6 +432,10 @@ function restoreBackup(name) {
   }
   const cfgSrc = path.join(dir, 'config.json');
   if (fs.existsSync(cfgSrc)) fs.copyFileSync(cfgSrc, config.CONFIG_PATH);
+  const campaignsSrc = path.join(dir, 'campaigns');
+  if (fs.existsSync(campaignsSrc)) {
+    fs.cpSync(campaignsSrc, path.join(DATA, 'campaigns'), { recursive: true });
+  }
   return dir;
 }
 
@@ -384,9 +450,7 @@ app.post('/api/campaigns', (req, res) => {
   try {
     const detected = req.body.platform || campaign.detectPlatform(req.body.url);
     const c = campaign.createCampaign(v.data.name, detected, v.data.url);
-    if (req.body.text1) c.text1 = req.body.text1;
-    if (req.body.text2) c.text2 = req.body.text2;
-    if (req.body.followups) c.followups = req.body.followups;
+    Object.assign(c, campaignFields(req.body));
     campaign.saveCampaign(c);
     logLine('server', `[info] Campaign created — ${v.data.name} (${detected})`);
     res.status(201).json(c);
@@ -435,24 +499,94 @@ app.post('/api/campaigns/:id/scrape', (req, res) => {
   res.json({ ok: true, status: 'scraping' });
 });
 
-app.post('/api/campaigns/:id/start', (req, res) => {
+// Start and resume send real messages; dry shows what would be sent and sends nothing.
+function startSend(req, res, dry) {
   const c = campaign.loadCampaign(req.params.id);
   if (!c) return res.status(404).json({ error: 'not found' });
   if (current) return res.status(409).json({ error: 'Another job is running' });
-  c.status = 'running';
-  campaign.saveCampaign(c);
-  runJob('send', 'send.js', ['--dry'], req.params.id);
-  res.json({ ok: true, status: 'running' });
+  if (!dry) {
+    c.status = 'running';
+    campaign.saveCampaign(c);
+  }
+  runJob(dry ? 'dry-run' : 'send', 'send.js', dry ? ['--dry'] : [], req.params.id);
+  res.json({ ok: true, status: dry ? c.status : 'running' });
+}
+app.post('/api/campaigns/:id/start', (req, res) => startSend(req, res, false));
+app.post('/api/campaigns/:id/resume', (req, res) => startSend(req, res, false));
+app.post('/api/campaigns/:id/dry', (req, res) => startSend(req, res, true));
+
+app.post('/api/campaigns/:id/scan', (req, res) => {
+  const c = campaign.loadCampaign(req.params.id);
+  if (!c) return res.status(404).json({ error: 'not found' });
+  if (current) return res.status(409).json({ error: 'Another job is running' });
+  if (c.platform !== 'instagram') {
+    return res.status(400).json({ error: 'Inbox scan works for Instagram campaigns only' });
+  }
+  runJob('scan', 'scan-inbox.js', [], req.params.id);
+  res.json({ ok: true });
 });
 
-app.post('/api/campaigns/:id/resume', (req, res) => {
+// Edit a campaign's messages and limits.
+app.patch('/api/campaigns/:id', (req, res) => {
   const c = campaign.loadCampaign(req.params.id);
   if (!c) return res.status(404).json({ error: 'not found' });
-  if (current) return res.status(409).json({ error: 'Another job is running' });
-  c.status = 'running';
-  campaign.saveCampaign(c);
-  runJob('send', 'send.js', ['--dry'], req.params.id);
-  res.json({ ok: true, status: 'running' });
+  const fields = campaignFields(req.body || {});
+  if (typeof (req.body || {}).name === 'string' && req.body.name.trim()) {
+    fields.name = req.body.name.trim().slice(0, 100);
+  }
+  res.json(campaign.saveCampaign(req.params.id, fields));
+});
+
+app.post('/api/campaigns/:id/activate', (req, res) => {
+  const c = campaign.loadCampaign(req.params.id);
+  if (!c) return res.status(404).json({ error: 'not found' });
+  const cfg = config.loadConfig();
+  cfg.activeCampaign = c.id;
+  config.saveConfig(cfg);
+  res.json({ ok: true, activeCampaign: c.id });
+});
+
+// Import leads from a CSV (for example one written by a separate scraper). Needs a
+// username column; comment, commented_at and link are kept when present. Rows are merged
+// with the campaign's existing leads, deduped by username.
+app.post('/api/campaigns/:id/import', (req, res) => {
+  const c = campaign.loadCampaign(req.params.id);
+  if (!c) return res.status(404).json({ error: 'not found' });
+  const text = (req.body || {}).csv;
+  if (typeof text !== 'string' || !text.trim()) {
+    return res.status(400).json({ error: 'csv text is required' });
+  }
+  const rows = csv.parseCsvText(text).filter((r) => r.some((cell) => String(cell || '').trim()));
+  if (rows.length < 2) return res.status(400).json({ error: 'The CSV has no rows' });
+  const head = rows[0].map((h) => String(h).trim().toLowerCase());
+  const col = (n) => head.indexOf(n);
+  if (col('username') === -1) {
+    return res.status(400).json({ error: 'The CSV needs a username column' });
+  }
+  const existing = campaignCsv(c.id, 'commenters.csv');
+  const seen = new Set(existing.map((r) => r.username));
+  const added = [];
+  for (const r of rows.slice(1)) {
+    const get = (n) => (col(n) === -1 ? '' : String(r[col(n)] || '').trim());
+    const username = get('username');
+    if (!username || seen.has(username)) continue;
+    seen.add(username);
+    added.push({
+      username,
+      comment: get('comment'),
+      commented_at: get('commented_at'),
+      link: get('link')
+    });
+  }
+  const all = [...existing, ...added].map((r) => ({
+    username: r.username || '',
+    comment: r.comment || '',
+    commented_at: r.commented_at || '',
+    link: r.link || ''
+  }));
+  csv.writeCsv('commenters.csv', all, c.id);
+  logLine('server', `[ok] Imported ${added.length} leads into ${c.name} (${all.length} in total)`);
+  res.json({ ok: true, added: added.length, total: all.length });
 });
 
 app.post('/api/campaigns/:id/pause', (req, res) => {
@@ -510,14 +644,17 @@ app.post('/api/job', (req, res) => {
   const v = validator.validateJobBody(req.body);
   if (!v.valid) return res.status(400).json({ error: v.error });
   const { name } = req.body;
+  const platformArgs = PLATFORMS.includes(req.body.platform)
+    ? ['--platform', req.body.platform]
+    : [];
   if (name === 'login' || name === 'connect') {
-    return res.json(runJob('connect', 'login.js'));
+    return res.json(runJob('connect', 'login.js', platformArgs));
   }
   if (name === 'scrape' || name === 'gather') {
     return res.json(runJob('gather', 'scrape.js'));
   }
   if (name === 'scan') return res.json(runJob('scan', 'scan-inbox.js'));
-  if (name === 'probe') return res.json(runJob('probe', 'session.js'));
+  if (name === 'probe') return res.json(runJob('probe', 'session.js', platformArgs));
   if (name === 'campaign' || name === 'send') {
     return res.json(runJob('campaign', 'send.js', ['--dry']));
   }
@@ -533,6 +670,13 @@ app.post('/api/send', (req, res) => {
 
 // ─── Stop ───
 app.post('/api/stop', (req, res) => {
+  // Sending (send.js) checks the stop flag between leads; the other jobs (connect,
+  // probe, scan, scrape) don't, so those are ended straight away.
+  if (current && current.script !== 'send.js') {
+    logLine('server', `[warn] Stop requested — ending ${current.name}.`);
+    current.child.kill('SIGTERM');
+    return res.json({ ok: true });
+  }
   try {
     fs.writeFileSync(STOP, '1');
     logLine('server', '[warn] Stop requested — the campaign will exit after the current lead.');
