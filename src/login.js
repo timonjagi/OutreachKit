@@ -2,25 +2,15 @@
 
 const fs = require('fs');
 const path = require('path');
-const { launch, DATA, info, ok, err } = require('./lib');
-
-// Login is detected from the session cookie each site sets once you are signed in.
-const SITES = {
-  instagram: { url: 'https://www.instagram.com/', cookie: 'sessionid', domain: 'instagram.com' },
-  facebook: { url: 'https://www.facebook.com/', cookie: 'c_user', domain: 'facebook.com' }
-};
-
-function parsePlatform() {
-  const args = process.argv.slice(2);
-  const idx = args.indexOf('--platform');
-  const p = idx !== -1 ? args[idx + 1] : 'instagram';
-  return SITES[p] ? p : 'instagram';
-}
+const { launch, DATA, info, ok, warn, err } = require('./lib');
+const { SITES, parsePlatform, hasSessionCookie, sessionWorks } = require('./sites');
 
 (async () => {
   const platform = parsePlatform();
   const site = SITES[platform];
-  let detected = false;
+  let confirmed = false;
+  let busy = false;
+  let steady = 0;
   const ctx = await launch(false);
   const page = ctx.pages()[0] || (await ctx.newPage());
 
@@ -28,28 +18,45 @@ function parsePlatform() {
     await page.goto(site.url, { waitUntil: 'domcontentloaded', timeout: 60000 });
   } catch {}
 
-  info(`Browser opened on ${platform}. Log in to your account; the window closes by itself once you are in.`);
+  info(
+    `Browser opened on ${platform}. Log in and finish any security check; the window closes once the session is confirmed.`
+  );
 
+  // Logged in once the session cookie is set and the page has been past any login or
+  // security step for two checks in a row; then the inbox must open to confirm it.
   const poll = setInterval(async () => {
-    if (detected) return;
+    if (confirmed || busy) return;
+    busy = true;
     try {
-      const cookies = await ctx.cookies(site.url);
-      if (cookies.some((c) => c.name === site.cookie && c.domain.includes(site.domain))) {
-        detected = true;
-        fs.writeFileSync(path.join(DATA, `.logged-in-${platform}`), String(Date.now()));
-        console.log('RESULT:' + JSON.stringify({ platform, loggedIn: true }));
-        ok('Login detected — session saved. Closing the browser…');
-        // Give the site a moment to finish writing its cookies, then finish the job.
-        setTimeout(() => ctx.close().catch(() => process.exit(0)), 3000);
+      const ready = (await hasSessionCookie(ctx, site)) && !site.loggedOut.test(page.url());
+      steady = ready ? steady + 1 : 0;
+      if (steady >= 2) {
+        info('Login detected — checking the session…');
+        if (await sessionWorks(page, site)) {
+          confirmed = true;
+          fs.writeFileSync(path.join(DATA, `.logged-in-${platform}`), String(Date.now()));
+          console.log('RESULT:' + JSON.stringify({ platform, loggedIn: true }));
+          ok('Session confirmed and saved. Closing the browser…');
+          setTimeout(() => ctx.close().catch(() => process.exit(0)), 2000);
+        } else {
+          steady = 0;
+          warn(`${site.name} hasn't accepted this login yet — finish logging in in the window.`);
+          await page.goto(site.url, { waitUntil: 'domcontentloaded', timeout: 60000 }).catch(() => {});
+        }
       }
-    } catch {}
+    } catch {
+      steady = 0;
+    } finally {
+      busy = false;
+    }
   }, 2000);
 
   await new Promise((r) => ctx.on('close', r));
   clearInterval(poll);
 
-  if (!detected) {
-    err('Window was closed before a login was detected — please try again.');
+  if (!confirmed) {
+    err('Window was closed before the login was confirmed — please try again.');
+    console.log('RESULT:' + JSON.stringify({ platform, loggedIn: false }));
     process.exit(1);
   }
   process.exit(0);

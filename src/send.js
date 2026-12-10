@@ -426,6 +426,8 @@ async function typeFacebookMessages(page, lead, msgs, box) {
       } catch (e) {
         if (e.message === 'SESSION_EXPIRED') {
           err('Session expired — run Connect again from the GUI, then restart the campaign.');
+          // Clears the "connected" state in the GUI, so it shows Connect again.
+          console.log('RESULT:' + JSON.stringify({ platform, loggedIn: false }));
           break;
         }
         consecutive++;
