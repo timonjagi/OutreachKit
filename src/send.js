@@ -216,8 +216,10 @@ async function openFacebookThread(page, lead) {
     return null;
   }
   // The scraper stores the poster's name in the comment column; check it is them.
-  const label = (await box.getAttribute('aria-label')) || '';
-  const name = String(lead.comment || '').trim();
+  // Facebook keeps runs of spaces in the label ("Write to Makibuble  kennels"), so
+  // compare with whitespace collapsed on both sides.
+  const label = ((await box.getAttribute('aria-label')) || '').replace(/\s+/g, ' ');
+  const name = String(lead.comment || '').replace(/\s+/g, ' ').trim();
   if (name && label.startsWith('Write to') && !label.includes(name)) {
     warn(`Chat for profile ${lead.username} is "${label}", expected ${name} — skipping.`);
     return null;
